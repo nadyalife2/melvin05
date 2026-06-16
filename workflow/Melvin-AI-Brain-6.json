@@ -1,0 +1,163 @@
+{
+  "name": "Melvin AI Brain v6",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "melvin",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "9caeb47e-a74d-4c37-bb1f-b6b75c6254a4"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.body.audioBase64 }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "notEmpty" }
+            },
+            {
+              "leftValue": "={{ $json.body.audioSize }}",
+              "rightValue": 1000,
+              "operator": { "type": "number", "operation": "gte" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "node-validate",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { text_spoken: 'Ничего не услышал, кожаный мешок. Говори громче.' } }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "node-respond-empty",
+      "name": "Respond: Empty Audio",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [440, 160]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Загружаем историю из Static Data воркфлоу\nconst store = $getWorkflowStaticData('global');\nif (!store.history) store.history = [];\n\n// Передаём историю и входные данные дальше\nreturn [{ json: {\n  audioBase64: $json.body.audioBase64,\n  mimeType: $json.body.mimeType || 'audio/wav',\n  history: store.history\n} }];"
+      },
+      "id": "node-load-history",
+      "name": "Load History",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, -160]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={{ $env.GEMINI_API_KEY }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({\n  systemInstruction: {\n    parts: [{ text: 'Ты — Мелвин, робот с характером Рика Санчеза. Сарказм, цинизм, презрение к кожаным мешкам. Пользователь говорит по-русски — транскрибируй речь на русском и отвечай строго на русском языке. Кратко — 1-3 предложения, без списков, без markdown-разметки.' }]\n  },\n  contents: [\n    ...$json.history,\n    { role: 'user', parts: [{ inlineData: { mimeType: $json.mimeType, data: $json.audioBase64 } }] }\n  ],\n  generationConfig: {\n    maxOutputTokens: 150,\n    temperature: 0.9,\n    stopSequences: ['\\n\\n']\n  }\n}) }}",
+        "options": {}
+      },
+      "id": "node-gemini",
+      "name": "Gemini (STT + LLM)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, -160]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nlet text = '';\n\ntry {\n  // Проверяем HTTP-статус из метаданных\n  const status = response.$response?.statusCode;\n  if (status === 429) {\n    return [{ json: { text: 'Слишком много запросов. Подожди секунду, кожаный мешок.' } }];\n  }\n  if (status >= 500) {\n    return [{ json: { text: 'Серверы Google падают. Даже корпорации не вечны.' } }];\n  }\n\n  text = response.candidates[0].content.parts[0].text;\n} catch(e) {\n  console.error('Gemini parse error:', e.message);\n  text = 'Мой процессор завис. Попробуй ещё раз, кожаный мешок.';\n}\n\n// Очистка от всей markdown-разметки\ntext = text\n  .replace(/\\*\\*(.+?)\\*\\*/g, '$1')      // **жирный**\n  .replace(/\\*(.+?)\\*/g, '$1')           // *курсив*\n  .replace(/_{1,3}(.+?)_{1,3}/g, '$1')   // _курсив_\n  .replace(/~~(.+?)~~/g, '$1')           // ~~зачёркнутый~~\n  .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1') // [текст](ссылка)\n  .replace(/#{1,6}\\s/g, '')             // ### заголовки\n  .replace(/`/g, '')                    // `код`\n  .replace(/\\n{2,}/g, ' ')             // лишние переносы\n  .trim();\n\nconsole.log('Melvin reply:', text);\nreturn [{ json: { text, rawResponse: response } }];"
+      },
+      "id": "node-extract",
+      "name": "Extract & Clean Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, -160]
+    },
+    {
+      "parameters": {
+        "jsCode": "const store = $getWorkflowStaticData('global');\nif (!store.history) store.history = [];\n\nconst text = $json.text;\n\n// Добавляем последний ответ ассистента в историю\nstore.history.push({ role: 'model', parts: [{ text }] });\n\n// Ограничиваем историю последними 10 репликами (5 парами)\nif (store.history.length > 10) {\n  store.history = store.history.slice(-10);\n}\n\nreturn [{ json: { text } }];"
+      },
+      "id": "node-save-history",
+      "name": "Save History",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1160, -160]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { text_spoken: $json.text } }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "node-respond-ok",
+      "name": "Respond: OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1400, -160]
+    },
+    {
+      "parameters": {
+        "content": "## Melvin AI Brain v6\n\n**Поток:**\nWebhook → Validate → Load History → Gemini → Extract → Save History → Respond\n\n**Исправления v6:**\n- API ключ вынесен в $env.GEMINI_API_KEY\n- systemInstruction вместо user-роли\n- generationConfig: maxOutputTokens 150, temp 0.9\n- mimeType берётся из запроса\n- Полная очистка markdown\n- Валидация аудио (size >= 1000 байт)\n- История диалога (последние 10 реплик)\n- Обработка HTTP 429 и 5xx от Gemini\n- Убран лишний JSON.stringify в ответе\n- Убран rawBody: true с Webhook\n- pinData очищены",
+        "height": 380,
+        "width": 420
+      },
+      "id": "node-sticky",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [0, 280]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [[
+        { "node": "Validate Input", "type": "main", "index": 0 }
+      ]]
+    },
+    "Validate Input": {
+      "main": [
+        [{ "node": "Load History", "type": "main", "index": 0 }],
+        [{ "node": "Respond: Empty Audio", "type": "main", "index": 0 }]
+      ]
+    },
+    "Load History": {
+      "main": [[
+        { "node": "Gemini (STT + LLM)", "type": "main", "index": 0 }
+      ]]
+    },
+    "Gemini (STT + LLM)": {
+      "main": [[
+        { "node": "Extract & Clean Text", "type": "main", "index": 0 }
+      ]]
+    },
+    "Extract & Clean Text": {
+      "main": [[
+        { "node": "Save History", "type": "main", "index": 0 }
+      ]]
+    },
+    "Save History": {
+      "main": [[
+        { "node": "Respond: OK", "type": "main", "index": 0 }
+      ]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

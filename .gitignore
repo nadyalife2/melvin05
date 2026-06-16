@@ -1,0 +1,11 @@
+# Секреты
+*.env
+.env
+secrets.json
+
+# N8N экспорты с pinData (содержат реальные IP и аудио)
+*-with-pindata.json
+
+# OS
+.DS_Store
+Thumbs.db
